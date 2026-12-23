@@ -1,5 +1,5 @@
 import { describe,expect,it } from 'vitest'
-import { clipboardText,materializeFill,materializePaste,parseTabularText,shiftFormula,type KanpicClipboard,MAX_GRID_ROWS} from './clipboard'
+import { clipboardText, materializeFill, materializePaste, parseTabularText, shiftFormula, type KanpicClipboard, MAX_GRID_ROWS, rowsOutside, parseClipboardPayload } from './clipboard'
 
 describe('formula translation',()=>{
   it('moves relative references and keeps absolute axes',()=>{
@@ -130,5 +130,23 @@ describe('materializePaste modes',()=>{
 
   it('treats the legacy boolean flag as a values-only paste',()=>{
     expect(materializePaste('',JSON.stringify(payload),1,1,true).every(cell=>cell.formula===undefined)).toBe(true)
+  })
+})
+
+describe('copying around filtered rows',()=>{
+  it('lists only the rows the filter keeps',()=>{
+    expect(rowsOutside(2,6,new Set([4,6]))).toEqual([2,3,5])
+    expect(rowsOutside(2,4)).toEqual([2,3,4])
+  })
+
+  it('moves each formula from the row it really came from',()=>{
+    const payload:KanpicClipboard={version:1,sourceRow:2,sourceColumn:2,rows:2,columns:1,sourceRows:[2,5],cells:[
+      {rowOffset:0,columnOffset:0,formula:'=A2*2'},{rowOffset:1,columnOffset:0,formula:'=A5*2'},
+    ]}
+    expect(materializePaste('',JSON.stringify(payload),10,2).map(cell=>cell.formula)).toEqual(['=A10*2','=A11*2'])
+  })
+
+  it('refuses a payload whose row list does not match',()=>{
+    expect(parseClipboardPayload(JSON.stringify({version:1,sourceRow:1,sourceColumn:1,rows:1,columns:1,sourceRows:[1,2],cells:[{rowOffset:0,columnOffset:0}]}))).toBeUndefined()
   })
 })

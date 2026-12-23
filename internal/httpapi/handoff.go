@@ -67,7 +67,13 @@ func (s *Server) createHandoffClaim(w http.ResponseWriter, r *http.Request) {
 		s.writeCopyDenied(w, r, access)
 		return
 	}
-	exported, err := s.files.Export(r.Context(), importexport.ExportRequest{WorkbookID: workbookID, SheetID: sheetID, Format: format})
+	request := importexport.ExportRequest{WorkbookID: workbookID, SheetID: sheetID, Format: format}
+	if sheetID != "" {
+		// XLSX 는 SheetID 만으로 좁혀지지 않는다. 시트 하나를 보내 달라는 요청에
+		// 워크북 전체를 실으면 보내려 하지 않은 시트까지 건너간다.
+		request.SheetIDs = []string{sheetID}
+	}
+	exported, err := s.files.Export(r.Context(), request)
 	if err != nil {
 		s.fileError(w, err)
 		return

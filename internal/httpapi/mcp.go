@@ -160,7 +160,7 @@ var mcpTools = []mcpTool{
 	tool("spreadsheet.automation.run.undo", "성공한 자동화 실행을 후속 변경과 충돌하지 않는 범위에서 되돌립니다.", "automation.run", automationUndoSchema()),
 	tool("spreadsheet.import.preview", "Base64 CSV, TSV 또는 XLSX를 저장 전에 검사합니다.", "import.write", requiredProps2("file_name", "string", "data_base64", "string")),
 	tool("spreadsheet.import.execute", "파일을 하나의 원자적 트랜잭션으로 워크북에 가져옵니다.", "import.write", withProps(requiredProps3("file_name", "string", "data_base64", "string", "idempotency_key", "string"), map[string]any{"workspace_id": typed("string")})),
-	tool("spreadsheet.export.execute", "워크북을 CSV, TSV, JSON 또는 XLSX Base64 파일로 내보냅니다.", "export.read", withProps(requiredProps2("workbook_id", "string", "format", "string"), map[string]any{"sheet_id": typed("string")})),
+	tool("spreadsheet.export.execute", "워크북을 CSV, TSV, JSON 또는 XLSX Base64 파일로 내보냅니다. sheet_ids 로 담을 시트를 고르고, filtered_only 로 켜 둔 필터에 걸러진 행을 뺍니다.", "export.read", withProps(requiredProps2("workbook_id", "string", "format", "string"), map[string]any{"sheet_id": typed("string"), "sheet_ids": stringArray(), "filtered_only": typed("boolean")})),
 	tool("spreadsheet.presentation.preview", "범위를 프레젠테이션으로 만들면 어떤 슬라이드가 되는지 만들지 않고 돌려줍니다. 값의 뜻(항목별 비교·추이·비중·진행 순서)과 각 열의 노릇도 함께 알려 줍니다.", "presentation.read", presentationSchema(false)),
 	tool("spreadsheet.presentation.create", "선택 범위로 프레젠테이션을 만듭니다. 셀이 아니라 kanpic이 판단한 뜻이 전달되므로 숫자를 다시 쓸 필요가 없습니다.", "presentation.write", presentationSchema(true)),
 	tool("spreadsheet.presentation.list", "워크북에서 만든 프레젠테이션과 각각의 원본 범위·기준 버전·원본 변경 여부를 조회합니다.", "presentation.read", requiredProps("workbook_id", "string")),
@@ -1366,7 +1366,15 @@ func (s *Server) callMCPTool(r *http.Request, name string, args map[string]any) 
 		}
 		return s.files.Import(ctx, importexport.ImportRequest{FileName: stringArg(args, "file_name"), Data: data, WorkspaceID: stringArg(args, "workspace_id"), ActorID: actor, IdempotencyKey: idempotencyKey, MaxExpandedBytes: s.maxExpandedBytes(r)})
 	case "spreadsheet.export.execute":
-		exported, err := s.files.Export(ctx, importexport.ExportRequest{WorkbookID: stringArg(args, "workbook_id"), SheetID: stringArg(args, "sheet_id"), Format: stringArg(args, "format")})
+		var sheetIDs []string
+		if values, ok := args["sheet_ids"].([]any); ok {
+			for _, value := range values {
+				id, _ := value.(string)
+				sheetIDs = append(sheetIDs, id)
+			}
+		}
+		filteredOnly, _ := args["filtered_only"].(bool)
+		exported, err := s.files.Export(ctx, importexport.ExportRequest{WorkbookID: stringArg(args, "workbook_id"), SheetID: stringArg(args, "sheet_id"), Format: stringArg(args, "format"), SheetIDs: sheetIDs, FilteredOnly: filteredOnly, ActorID: actor})
 		if err != nil {
 			return nil, err
 		}

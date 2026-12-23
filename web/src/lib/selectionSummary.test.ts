@@ -51,4 +51,8 @@ describe('shouldSummarize', () => {
     expect(shouldSummarize(summarizeSelection(new Map(),1,1,3,3),9)).toBe(false)
     expect(shouldSummarize(stats,4)).toBe(true)
   })
+
+  it('leaves out the rows a filter hides',()=>{
+    expect(summarizeSelection(grid([[1,1,10],[2,1,20],[3,1,40]]),1,1,3,1,new Set([2]))).toMatchObject({sum:50,filled:2,max:40})
+  })
 })

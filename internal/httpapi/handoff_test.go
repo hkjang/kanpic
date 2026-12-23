@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"kanpic/internal/handoff"
+	"kanpic/internal/importexport"
 	"kanpic/internal/workbook"
 )
 
@@ -215,5 +216,24 @@ func TestHandoffAsksNothingOfASourceOutsideTheAllowList(t *testing.T) {
 	refused.Body.Close()
 	if refused.StatusCode != http.StatusBadGateway || hits.Load() != 0 {
 		t.Fatalf("status=%d hits=%d", refused.StatusCode, hits.Load())
+	}
+}
+
+// 시트 하나를 보내 달라는 요청이 워크북 전체를 실어 보내면 안 된다. CSV 는
+// 원래 시트 하나뿐이라 드러나지 않고 XLSX 에서만 새어 나갔다.
+func TestHandoffOfOneSheetCarriesOnlyThatSheet(t *testing.T) {
+	t.Parallel()
+	server, _, book, _ := handoffServer(t, nil, nil)
+	requestAs[workbook.Sheet](t, server, "alice", http.MethodPost, "/api/v1/workbooks/"+book.ID+"/sheets", map[string]any{"name": "급여"}, http.StatusCreated)
+	issued := requestAs[handoffClaim](t, server, "alice", http.MethodPost, "/api/v1/handoff/claims", map[string]any{"resource": book.ID + "/sheets/" + book.Sheets[0].ID, "format": "xlsx"}, http.StatusCreated)
+	response := doRequest(t, server, "", http.MethodGet, "/api/v1/handoff/claims/"+issued.Claim)
+	defer response.Body.Close()
+	data, _ := io.ReadAll(response.Body)
+	parsed, err := importexport.Parse("sent.xlsx", data, importexport.DefaultMaxExpandedBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Sheets) != 1 || parsed.Sheets[0].Name != book.Sheets[0].Name {
+		t.Fatalf("sheets = %d", len(parsed.Sheets))
 	}
 }
