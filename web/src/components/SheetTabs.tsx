@@ -1,4 +1,4 @@
-import { Check, ChevronLeft, ChevronRight, Cloud, CloudOff, Copy, Eye, EyeOff, LayoutList, MoreHorizontal, Palette, Plus, Save, SquareArrowOutUpRight, Trash2 } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Cloud, CloudOff, Copy, Download, Eye, EyeOff, LayoutList, MoreHorizontal, Palette, Plus, Save, SquareArrowOutUpRight, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { ContextMenu, type MenuItem } from './ContextMenu'
 import { SelectionSummary } from './SelectionSummary'
@@ -33,10 +33,13 @@ type Props={
   onHidden:(sheet:Sheet,hidden:boolean)=>Promise<void>
   onDelete:(sheet:Sheet)=>Promise<void>
   onCopyTo?:(sheet:Sheet)=>void
+  onExport?:(sheet:Sheet)=>void
+  /** 필터가 거른 행. 선택 요약에서 뺀다. */
+  filteredRows?:number[]
   onManage?:()=>void
 }
 
-export function SheetTabs({sheets,activeSheetId,version,saveState,saveLabel,readOnly=false,onStatusClick,onSelect,onCreate,onRename,onDuplicate,onMove,onColor,onHidden,onDelete,onCopyTo,onManage}:Props){
+export function SheetTabs({sheets,activeSheetId,version,saveState,saveLabel,readOnly=false,onStatusClick,onSelect,onCreate,onRename,onDuplicate,onMove,onColor,onHidden,onDelete,onCopyTo,onExport,filteredRows,onManage}:Props){
   const scroller=useRef<HTMLDivElement>(null)
   const dragged=useRef<string|undefined>(undefined)
   // 메뉴에 무엇을 담을지는 열 때 정하고, 각 줄을 쓸 수 있는지는 그릴 때
@@ -69,6 +72,7 @@ export function SheetTabs({sheets,activeSheetId,version,saveState,saveLabel,read
     {kind:'item',label:'이름 변경',icon:<Save/>,disabled:readOnly,onSelect:()=>startRename(sheet)},
     {kind:'item',label:'복제',icon:<Copy/>,disabled:pending||readOnly,onSelect:()=>void run(()=>onDuplicate(sheet))},
     ...(onCopyTo?[{kind:'item',label:'다른 워크북으로 복사…',icon:<SquareArrowOutUpRight/>,onSelect:()=>onCopyTo(sheet)} as MenuItem]:[]),
+    ...(onExport?[{kind:'item',label:'이 시트만 내려받기…',icon:<Download/>,onSelect:()=>onExport(sheet)} as MenuItem]:[]),
     {kind:'separator'},
     {kind:'item',label:'왼쪽으로 이동',icon:<ChevronLeft/>,disabled:pending||readOnly||sheet.position===0,onSelect:()=>void run(()=>onMove(sheet,sheet.position-1))},
     {kind:'item',label:'오른쪽으로 이동',icon:<ChevronRight/>,disabled:pending||readOnly||sheet.position===sheets.length-1,onSelect:()=>void run(()=>onMove(sheet,sheet.position+1))},
@@ -136,7 +140,7 @@ export function SheetTabs({sheets,activeSheetId,version,saveState,saveLabel,read
       return <ContextMenu x={menu.x} y={menu.y} items={target?sheetMenuItems(target):stripMenuItems()} label={menu.label} onClose={()=>setMenu(undefined)}/>
     })()}
     {error&&<span className="sheet-tabs-error">{error}</span>}
-    <SelectionSummary sheetId={activeSheetId} version={version}/>
+    <SelectionSummary sheetId={activeSheetId} version={version} filteredRows={filteredRows}/>
     <button className="sheet-status" disabled={!onStatusClick} onClick={onStatusClick}>{saveState==='offline'?<CloudOff/>:<Cloud/>} {saveLabel}</button>
   </div>
 }

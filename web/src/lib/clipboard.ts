@@ -41,6 +41,9 @@ export type KanpicClipboard = {
   rows:number
   columns:number
   cells:ClipboardCell[]
+  // 필터가 거른 행을 건너뛰고 복사했을 때 각 줄이 원래 있던 행 번호. 줄이
+  // 이어져 있으면 비워 둔다. 수식의 상대 참조를 줄마다 옮기는 데 쓴다.
+  sourceRows?:number[]
 }
 
 export type PastedCell = {
@@ -56,6 +59,13 @@ export type FillRange = {
   startColumn:number
   endRow:number
   endColumn:number
+}
+
+/** 구간 안에서 `skip` 에 없는 행. 필터가 거른 행을 뺀 복사·삭제 대상이다. */
+export function rowsOutside(startRow:number,endRow:number,skip?:Set<number>){
+  const rows:number[]=[]
+  for(let row=startRow;row<=endRow;row+=1)if(!skip?.has(row))rows.push(row)
+  return rows
 }
 
 function columnNumber(name:string){
@@ -124,6 +134,7 @@ export function parseClipboardPayload(raw:string|undefined):KanpicClipboard|unde
     if(value.rows!*value.columns!>MAX_PASTE_CELLS)return
     if(value.cells.length!==value.rows!*value.columns!)return
     if(value.cells.some(cell=>!Number.isInteger(cell.rowOffset)||!Number.isInteger(cell.columnOffset)||cell.rowOffset<0||cell.columnOffset<0||cell.rowOffset>=value.rows!||cell.columnOffset>=value.columns!))return
+    if(value.sourceRows!==undefined&&(!Array.isArray(value.sourceRows)||value.sourceRows.length!==value.rows||value.sourceRows.some(row=>!Number.isInteger(row)||row<1)))return
     return value as KanpicClipboard
   }catch{return}
 }
@@ -161,7 +172,7 @@ export function materializePaste(text:string,internalRaw:string|undefined,startR
         value:valuesOnly?cell.value:cell.formula?undefined:cell.value,
         // A transposed formula cannot keep its relative references straight, so
         // it is pasted as text-free value the same way values-only pastes are.
-        formula:valuesOnly||transpose?undefined:cell.formula?shiftFormula(cell.formula,startRow-internal.sourceRow,startColumn-internal.sourceColumn):undefined,
+        formula:valuesOnly||transpose?undefined:cell.formula?shiftFormula(cell.formula,startRow+cell.rowOffset-(internal.sourceRows?.[cell.rowOffset]??internal.sourceRow+cell.rowOffset),startColumn-internal.sourceColumn):undefined,
         style:cell.style,
       }
     }))

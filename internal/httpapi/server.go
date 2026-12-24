@@ -663,6 +663,8 @@ type rangeFormatRequest struct {
 	Range          string                  `json:"range"`
 	Style          json.RawMessage         `json:"style,omitempty"`
 	Border         *workbook.BorderCommand `json:"border,omitempty"`
+	// SkipRows 는 범위 안에서 건드리지 않을 행이다. 필터가 거른 행이 여기 온다.
+	SkipRows []int `json:"skip_rows,omitempty"`
 }
 
 // rangeNoteRequest annotates a range. The note replaces whatever was there,
@@ -736,10 +738,20 @@ func (s *Server) applyRangeFormat(ctx context.Context, sheetID, actor string, in
 		}
 	}
 	cells := make([]workbook.CellInput, 0, rows*columns)
+	skipped := make(map[int]bool, len(input.SkipRows))
+	for _, row := range input.SkipRows {
+		skipped[row] = true
+	}
 	for row := selected.Start.Row; row <= selected.End.Row; row++ {
+		if skipped[row] {
+			continue
+		}
 		for column := selected.Start.Column; column <= selected.End.Column; column++ {
 			cells = append(cells, workbook.CellInput{Row: row, Column: column})
 		}
+	}
+	if len(cells) == 0 {
+		return workbook.MutationResult{}, nil, fmt.Errorf("%w: every row of the range is skipped", workbook.ErrInvalid)
 	}
 	result, err := s.repository.ApplyCells(ctx, workbook.CellMutation{SheetID: sheetID, ActorID: actor, ClientID: input.ClientID, BaseVersion: input.BaseVersion, IdempotencyKey: input.IdempotencyKey, Cells: cells, StylePatch: input.Style, Border: input.Border, OperationType: "range.format"})
 	return result, cells, err

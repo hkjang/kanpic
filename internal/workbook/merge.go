@@ -98,6 +98,12 @@ func BuildMergeCells(existing []Cell, selected cellrange.Range, merge bool) ([]C
 	return inputs, nil
 }
 
+// StyleWithMerge returns the style with its merge metadata replaced, or removed
+// when merged is false. Export uses it after dropping filtered rows.
+func StyleWithMerge(style json.RawMessage, metadata MergeMetadata, merged bool) (json.RawMessage, error) {
+	return setMergeMetadata(style, metadata, merged)
+}
+
 func setMergeMetadata(current json.RawMessage, metadata MergeMetadata, merge bool) (json.RawMessage, error) {
 	style := make(map[string]json.RawMessage)
 	if len(bytes.TrimSpace(current)) > 0 {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createDimensionAxis } from './dimensionAxis'
-import { clampDimensionSize, parseTableRange, pointerRegion, resizeHandleAt, type GridGeometry } from './gridGeometry'
+import { clampDimensionSize, dropdownPlacement, parseTableRange, pointerRegion, resizeHandleAt, type GridGeometry } from './gridGeometry'
 
 function geometry(overrides:Partial<GridGeometry>={}):GridGeometry{
   return{
@@ -69,5 +69,18 @@ describe('parseTableRange',()=>{
     for(const value of ['B3','B3:C5:D7','','거기:저기','C5:B3','B5:B3','A1:XFE1']){
       expect(parseTableRange(value)).toBeUndefined()
     }
+  })
+})
+
+describe('dropdownPlacement',()=>{
+  const view={width:800,height:600}
+  it('opens right under the cell',()=>{
+    expect(dropdownPlacement({left:100,top:200,width:108,height:27},view,26,4)).toMatchObject({left:100,top:227,minWidth:180})
+  })
+  it('opens above a cell near the bottom edge',()=>{
+    expect(dropdownPlacement({left:100,top:560,width:108,height:27},view,26,4)).toMatchObject({top:560,transform:'translateY(-100%)'})
+  })
+  it('stays inside the right edge',()=>{
+    expect(dropdownPlacement({left:750,top:200,width:108,height:27},view,26,4).left).toBe(616)
   })
 })

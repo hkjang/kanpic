@@ -60,6 +60,7 @@ func (s *Server) executeExport(w http.ResponseWriter, r *http.Request) {
 		s.writeCopyDenied(w, r, access)
 		return
 	}
+	input.ActorID = actorID(r)
 	exported, err := s.files.Export(r.Context(), input)
 	if err != nil {
 		s.fileError(w, err)

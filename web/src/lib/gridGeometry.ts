@@ -75,3 +75,17 @@ export function parseTableRange(value:string){
   if(!start||!end||start.row>end.row||start.column>end.column)return
   return {startRow:start.row,startColumn:start.column,endRow:end.row,endColumn:end.column}
 }
+
+const DROPDOWN_MAX_HEIGHT=230,DROPDOWN_ROW_HEIGHT=34
+
+/**
+ * 드롭다운 목록을 놓을 자리. 셀 바로 아래에 펼치되, 아래가 모자라고 위가 더
+ * 넓으면 셀 위로 펼친다. 오른쪽 끝 열에서는 화면 안으로 당긴다.
+ */
+export function dropdownPlacement(cell:{left:number;top:number;width:number;height:number},view:{width:number;height:number},bodyTop:number,items:number){
+  const minWidth=Math.max(cell.width,180),wanted=Math.min(DROPDOWN_MAX_HEIGHT,items*DROPDOWN_ROW_HEIGHT+14)
+  const below=view.height-(cell.top+cell.height)-4,above=cell.top-bodyTop-4
+  const left=Math.max(0,Math.min(cell.left,view.width-minWidth-4))
+  if(below>=wanted||below>=above)return{left,top:cell.top+cell.height,minWidth,maxHeight:Math.max(60,Math.min(DROPDOWN_MAX_HEIGHT,below))}
+  return{left,top:cell.top,minWidth,maxHeight:Math.min(DROPDOWN_MAX_HEIGHT,above),transform:'translateY(-100%)'}
+}

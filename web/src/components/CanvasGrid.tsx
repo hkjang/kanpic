@@ -10,9 +10,9 @@ import type { LayoutCommand } from './LayoutDialog'
 import type { StructureCommand } from './StructureDialog'
 import { dataRegion, populatedCell } from '../lib/dataRegion'
 import { LineOccupancy, walkDataEdge, type DataLine } from '../lib/dataEdge'
-import { clampDimensionSize, parseTableRange, pointerRegion, resizeHandleAt, type GridGeometry, type ResizeTarget } from '../lib/gridGeometry'
+import { clampDimensionSize, dropdownPlacement, parseTableRange, pointerRegion, resizeHandleAt, type GridGeometry, type ResizeTarget } from '../lib/gridGeometry'
 import { spillRoom } from '../lib/textSpill'
-import { clipboardText, KANPIC_CLIPBOARD_TYPE, materializeFill, MAX_GRID_COLUMNS, MAX_GRID_ROWS, MAX_PASTE_CELLS, type FillRange, type KanpicClipboard, type PasteMode, type PastedCell } from '../lib/clipboard'
+import { clipboardText, rowsOutside, KANPIC_CLIPBOARD_TYPE, materializeFill, MAX_GRID_COLUMNS, MAX_GRID_ROWS, MAX_PASTE_CELLS, type FillRange, type KanpicClipboard, type PasteMode, type PastedCell } from '../lib/clipboard'
 import { drawConditionalIcon,iconGlyph,iconGutter } from '../lib/conditionalIcon'
 import { hashesWhenTooNarrow } from '../lib/cellWidth'
 import { parseClipboardHtml } from '../lib/clipboardHtml'
@@ -28,7 +28,7 @@ import { formatCellValue,wrapText,type CellBorders,type BorderSide } from '../li
 import { describeSparkline,drawSparkline,parseSparkline } from '../lib/sparkline'
 import { collapsedIndexes,controlAt,controlIndexFor,groupsAt,innermostGroup,outlineSize,OUTLINE_STEP } from '../lib/outline'
 import { cellLink, workbookRangeTarget } from '../lib/hyperlink'
-import { checkboxState,optionForValue,optionLabel,ruleOptions,validateClientInputs,validateClientValue,validationForCell } from '../lib/validation'
+import { checkboxState,paintsDropdownArrow,optionForValue,optionLabel,ruleOptions,validateClientInputs,validateClientValue,validationForCell } from '../lib/validation'
 import { presenceColor, useCollaborationStore } from '../state/collaboration'
 import { cellKey, selectedBounds, useEditorStore } from '../state/editor'
 import type { Cell, ConditionalFormat, ConditionalFormatCell, ConditionalFormatEvaluation, DataValidation, DimensionGroup, FilterView, MutationResult, SheetLayout, SheetTable } from '../types'
@@ -135,7 +135,16 @@ export function CanvasGrid({sheetId,workbookId,layout=DEFAULT_LAYOUT,version,onV
     if(pending&&pending.row===activeRow&&pending.column===activeColumn){setDraft(pending.text);return}
     setDraft(activeText)
   },[activeText,activeRow,activeColumn])
-  useEffect(()=>{if(rowAxis.isHidden(activeRow)||columnAxis.isHidden(activeColumn))select(rowAxis.firstVisibleAtOrAfter(activeRow),columnAxis.firstVisibleAtOrAfter(activeColumn))},[rowAxis,columnAxis,activeRow,activeColumn,select])
+  useEffect(()=>{
+    if(!rowAxis.isHidden(activeRow)&&!columnAxis.isHidden(activeColumn))return
+    // 범위의 끝이 숨은 행이면 범위 안쪽의 보이는 셀로 당긴다. 여기서 셀 하나로
+    // 줄이면 필터를 건 표를 범위로 고를 수 없다.
+    const inward=(axis:typeof rowAxis,active:number,anchor:number)=>!axis.isHidden(active)?active:active>anchor?axis.lastVisibleAtOrBefore(active):axis.firstVisibleAtOrAfter(active)
+    const row=inward(rowAxis,activeRow,anchorRow),column=inward(columnAxis,activeColumn,anchorColumn)
+    const within=(value:number,active:number,anchor:number)=>value>=Math.min(active,anchor)&&value<=Math.max(active,anchor)
+    if((anchorRow!==activeRow||anchorColumn!==activeColumn)&&within(row,activeRow,anchorRow)&&within(column,activeColumn,anchorColumn)){select(row,column,true);return}
+    select(rowAxis.firstVisibleAtOrAfter(activeRow),columnAxis.firstVisibleAtOrAfter(activeColumn))
+  },[rowAxis,columnAxis,activeRow,activeColumn,anchorRow,anchorColumn,select])
   useEffect(()=>{dragging.current=false;filling.current=false;fillPreviewRef.current=undefined;setFillPreview(undefined)},[sheetId])
   useEffect(()=>{const rejected=(event:Event)=>{const detail=(event as CustomEvent<{message?:string}>).detail;setSaveState('error');setRefreshToken(value=>value+1);alert(detail?.message??'서버가 변경을 거부했습니다. 최신 값을 다시 불러옵니다.')};window.addEventListener('kanpic:outbox-rejected',rejected);return()=>window.removeEventListener('kanpic:outbox-rejected',rejected)},[setSaveState])
   // 저장하지 못한 변경을 사람이 버리면 화면에 남은 낙관적 값도 서버 값으로 되돌린다.
@@ -314,7 +323,7 @@ export function CanvasGrid({sheetId,workbookId,layout=DEFAULT_LAYOUT,version,onV
         context.fillRect(underlineX,textY+fontSize*zoom*.55,measured,Math.max(1,zoom))
       }
       context.restore();if(style.borders&&typeof style.borders==='object')paintCellBorders(context,style.borders as CellBorders,x,y,width,height,zoom)
-      if(validation?.rule_type==='list'&&validation.show_dropdown&&validation.display_style!=='plain'){context.fillStyle='#52606d';context.beginPath();context.moveTo(x+width-13,y+height/2-2);context.lineTo(x+width-7,y+height/2-2);context.lineTo(x+width-10,y+height/2+2);context.closePath();context.fill()}
+      if(validation&&paintsDropdownArrow(validation)){context.fillStyle='#52606d';context.beginPath();context.moveTo(x+width-13,y+height/2-2);context.lineTo(x+width-7,y+height/2-2);context.lineTo(x+width-10,y+height/2+2);context.closePath();context.fill()}
       if(validation){const checked=validateClientValue(validation,cell.value);if(!checked.valid&&!checked.deferred){context.fillStyle='#dc2626';context.beginPath();context.moveTo(x+width-9,y+1);context.lineTo(x+width-1,y+1);context.lineTo(x+width-1,y+9);context.closePath();context.fill()}}
       if(cell.note){
         // The corner marker is the only sign a note is attached; hovering the
@@ -479,21 +488,60 @@ export function CanvasGrid({sheetId,workbookId,layout=DEFAULT_LAYOUT,version,onV
 
   useEffect(()=>{const sync=()=>flushOutbox(handleApplied);window.addEventListener('online',sync);const timer=window.setInterval(sync,3000);sync();return()=>{window.removeEventListener('online',sync);window.clearInterval(timer)}},[handleApplied])
 
-  const selectionPayload=useCallback((range:FillRange=selection)=>{
-    const rows=range.endRow-range.startRow+1,columns=range.endColumn-range.startColumn+1
+  // 필터가 거른 행이다. 사람이 손으로 숨긴 행과 접은 그룹은 여기 들지 않는다.
+  const filteredRows=useMemo(()=>new Set(hiddenRows),[hiddenRowsKey])
+  const selectionPayload=useCallback((range:FillRange=selection,skip?:Set<number>)=>{
+    // 넓은 선택은 복사 직전에 서버에서 마저 읽어 오므로, 그리던 때의 셀이
+    // 아니라 지금 저장소에 있는 셀을 읽는다.
+    const cells=useEditorStore.getState().cells
+    const sourceRows=rowsOutside(range.startRow,range.endRow,skip),rows=sourceRows.length,columns=range.endColumn-range.startColumn+1
     if(rows*columns>MAX_PASTE_CELLS)throw new Error(`복사와 잘라내기는 최대 ${MAX_PASTE_CELLS.toLocaleString()}셀까지 가능합니다.`)
-    const payload:KanpicClipboard={version:1,sourceRow:range.startRow,sourceColumn:range.startColumn,rows,columns,cells:[]}
-    for(let row=range.startRow;row<=range.endRow;row+=1)for(let column=range.startColumn;column<=range.endColumn;column+=1){
+    if(rows===0)throw new Error('선택 범위에 보이는 행이 없습니다.')
+    const payload:KanpicClipboard={version:1,sourceRow:range.startRow,sourceColumn:range.startColumn,rows,columns,cells:[],...(rows<range.endRow-range.startRow+1?{sourceRows}:{})}
+    for(const [rowOffset,row] of sourceRows.entries())for(let column=range.startColumn;column<=range.endColumn;column+=1){
       const cell=cells.get(cellKey(row,column))
-      payload.cells.push({rowOffset:row-range.startRow,columnOffset:column-range.startColumn,value:cell?.value,formula:cell?.formula||undefined,style:stripMergeStyle(cell?.style)})
+      payload.cells.push({rowOffset,columnOffset:column-range.startColumn,value:cell?.value,formula:cell?.formula||undefined,style:stripMergeStyle(cell?.style)})
     }
     return payload
-  },[cells,selection])
-  const fillSelection=useCallback(async(target:FillRange)=>{try{const inputs=materializeFill(selectionPayload(),target);await queueCells(inputs,'fill')}catch(error){setSaveState('error');alert(error instanceof Error?error.message:'자동 채우기를 적용하지 못했습니다.')}},[queueCells,selectionPayload,setSaveState])
-  const fillFrom=useCallback(async(source:FillRange)=>{try{const inputs=materializeFill(selectionPayload(source),selection);await queueCells(inputs,'fill')}catch(error){setSaveState('error');alert(error instanceof Error?error.message:'선택 범위를 채우지 못했습니다.')}},[queueCells,selection,selectionPayload,setSaveState])
+  },[selection])
+  // 격자는 화면에 보이는 구간만 들고 있다. 그보다 넓은 선택을 그대로 복사하면
+  // 아직 읽지 않은 칸이 빈칸으로 나간다. 필터를 건 표는 몇 줄만 보여도 원래
+  // 범위가 길어 늘 여기 걸린다. 복사 이벤트는 기다려 주지 않으므로 고른 직후
+  // 미리 읽어 둔다.
+  const selectionLoad=useRef<{key:string;ready:boolean;promise:Promise<void>}|undefined>(undefined)
+  const selectionLoaded=selection.startRow>=visibleRange.startRow&&selection.endRow<=visibleRange.endRow&&selection.startColumn>=visibleRange.startColumn&&selection.endColumn<=visibleRange.endColumn
+  const selectionKey=`${sheetId}:${version}:${refreshToken}:${selection.startRow}:${selection.startColumn}:${selection.endRow}:${selection.endColumn}`
+  const selectionColumns=selection.endColumn-selection.startColumn+1
+  const selectionCopyable=useMemo(()=>rowsOutside(selection.startRow,selection.endRow,filteredRows).length*selectionColumns<=MAX_PASTE_CELLS,[selection.startRow,selection.endRow,selectionColumns,filteredRows])
+  const loadSelection=useCallback(()=>{
+    if(selectionLoaded||!selectionCopyable)return Promise.resolve()
+    const current=selectionLoad.current
+    if(current?.key===selectionKey)return current.promise
+    const range=`${address(selection.startRow,selection.startColumn)}:${address(selection.endRow,selection.endColumn)}`
+    const entry={key:selectionKey,ready:false,promise:Promise.resolve()}
+    entry.promise=api<{items:Cell[]}>(`/api/v1/sheets/${sheetId}/ranges/${range}`).then(result=>{
+      // 그 사이 다른 시트로 옮겼거나 고친 것이 있으면 이 답은 낡은 것이다.
+      if(selectionLoad.current!==entry)throw new Error('선택 범위가 바뀌었습니다. 다시 복사해 주세요.')
+      replaceRange(result.items,selection.startRow,selection.startColumn,selection.endRow,selection.endColumn);entry.ready=true
+    }).catch(error=>{if(selectionLoad.current===entry)selectionLoad.current=undefined;throw error})
+    selectionLoad.current=entry
+    return entry.promise
+  },[replaceRange,selection.startRow,selection.startColumn,selection.endRow,selection.endColumn,selectionCopyable,selectionKey,selectionLoaded,sheetId])
+  const saveState=useEditorStore(state=>state.saveState)
+  useEffect(()=>{
+    // 다른 선택으로 옮기면 앞서 읽던 답이 새 화면을 덮지 못하게 끊는다.
+    if(selectionLoad.current&&selectionLoad.current.key!==selectionKey)selectionLoad.current=undefined
+    if(selectionLoaded||!selectionCopyable||saveState==='saving')return
+    const timer=window.setTimeout(()=>void loadSelection().catch(()=>undefined),150)
+    return()=>window.clearTimeout(timer)
+  },[loadSelection,saveState,selectionCopyable,selectionKey,selectionLoaded])
+  // 걸러진 행에 채우면 보이지 않는 값이 덮인다. 필터를 풀기 전에는 알 수 없다.
+  const visibleOnly=useCallback((inputs:PastedCell[])=>filteredRows.size>0?inputs.filter(input=>!filteredRows.has(input.row)):inputs,[filteredRows])
+  const fillSelection=useCallback(async(target:FillRange)=>{try{const inputs=visibleOnly(materializeFill(selectionPayload(),target));await queueCells(inputs,'fill')}catch(error){setSaveState('error');alert(error instanceof Error?error.message:'자동 채우기를 적용하지 못했습니다.')}},[queueCells,selectionPayload,setSaveState,visibleOnly])
+  const fillFrom=useCallback(async(source:FillRange)=>{try{const inputs=visibleOnly(materializeFill(selectionPayload(source),selection));await queueCells(inputs,'fill')}catch(error){setSaveState('error');alert(error instanceof Error?error.message:'선택 범위를 채우지 못했습니다.')}},[queueCells,selection,selectionPayload,setSaveState,visibleOnly])
   const fillDown=useCallback(()=>void fillFrom({startRow:selection.startRow,startColumn:selection.startColumn,endRow:selection.startRow,endColumn:selection.endColumn}),[fillFrom,selection])
   const fillRight=useCallback(()=>void fillFrom({startRow:selection.startRow,startColumn:selection.startColumn,endRow:selection.endRow,endColumn:selection.startColumn}),[fillFrom,selection])
-  const fillDraft=useCallback(async(raw:string)=>{try{const formula=raw.startsWith('=')?raw:undefined,current=cells.get(cellKey(activeRow,activeColumn)),parsed=formula?{value:undefined,numberFormat:undefined}:parseTypedCellValue(raw),existing=current?.style as Record<string,unknown>|undefined,style=parsed.numberFormat&&typeof existing?.number_format!=='string'?{...(existing??{}),number_format:parsed.numberFormat}:existing,payload:KanpicClipboard={version:1,sourceRow:activeRow,sourceColumn:activeColumn,rows:1,columns:1,cells:[{rowOffset:0,columnOffset:0,value:parsed.value,formula,style:stripMergeStyle(style)}]},inputs=[{row:activeRow,column:activeColumn,value:parsed.value,formula,style},...materializeFill(payload,selection)];await queueCells(inputs,'fill');setEditing(false)}catch(error){setSaveState('error');alert(error instanceof Error?error.message:'선택 범위에 값을 채우지 못했습니다.')}},[activeColumn,activeRow,cells,queueCells,selection,setEditing,setSaveState])
+  const fillDraft=useCallback(async(raw:string)=>{try{const formula=raw.startsWith('=')?raw:undefined,current=cells.get(cellKey(activeRow,activeColumn)),parsed=formula?{value:undefined,numberFormat:undefined}:parseTypedCellValue(raw),existing=current?.style as Record<string,unknown>|undefined,style=parsed.numberFormat&&typeof existing?.number_format!=='string'?{...(existing??{}),number_format:parsed.numberFormat}:existing,payload:KanpicClipboard={version:1,sourceRow:activeRow,sourceColumn:activeColumn,rows:1,columns:1,cells:[{rowOffset:0,columnOffset:0,value:parsed.value,formula,style:stripMergeStyle(style)}]},inputs=[{row:activeRow,column:activeColumn,value:parsed.value,formula,style},...visibleOnly(materializeFill(payload,selection))];await queueCells(inputs,'fill');setEditing(false)}catch(error){setSaveState('error');alert(error instanceof Error?error.message:'선택 범위에 값을 채우지 못했습니다.')}},[activeColumn,activeRow,cells,queueCells,selection,setEditing,setSaveState,visibleOnly])
 
   const selectCell=useCallback((row:number,column:number,extend=false)=>{
     let nextRow=Math.max(1,Math.min(TOTAL_ROWS,row)),nextColumn=Math.max(1,Math.min(TOTAL_COLUMNS,column));if(rowAxis.isHidden(nextRow))nextRow=row>=activeRow?rowAxis.firstVisibleAtOrAfter(nextRow):rowAxis.lastVisibleAtOrBefore(nextRow);if(columnAxis.isHidden(nextColumn))nextColumn=column>=activeColumn?columnAxis.firstVisibleAtOrAfter(nextColumn):columnAxis.lastVisibleAtOrBefore(nextColumn)
@@ -648,7 +696,11 @@ export function CanvasGrid({sheetId,workbookId,layout=DEFAULT_LAYOUT,version,onV
   const pointerDown=(event:React.PointerEvent<HTMLCanvasElement>)=>{
     if(event.button!==0)return
     setMenu(undefined)
-    flushEdit()
+    const openList=editing&&dropdown?{row:activeRow,column:activeColumn}:undefined
+    // 목록만 펼친 채 다른 곳을 누르면 고르지 않은 것이다. 손대지 않은 값을
+    // 다시 저장하지 않는다.
+    if(openList&&draft===activeText)setEditing(false)
+    else flushEdit()
     const{x,y}=pointerPosition(event),target=onLayout?resizeTargetAt(x,y):undefined
     // A click on an outline control folds or unfolds before anything else is
     // considered, because the control sits over the header area.
@@ -667,6 +719,19 @@ export function CanvasGrid({sheetId,workbookId,layout=DEFAULT_LAYOUT,version,onV
         const rect=canvas.current!.getBoundingClientRect()
         onMenuCommand({command:'column-filter',column:region.index,x:rect.left+left+width-22,y:rect.top+headerHeight+2})
         focusGrid();return
+      }
+    }
+    if(region.kind==='cell'&&!readOnly&&!event.shiftKey){
+      // 셀에 그려 둔 ▼ 는 누르면 펼쳐지는 것으로 보인다. 셀을 먼저 고르고
+      // 다시 눌러야 하면 처음 누른 것은 아무 일도 하지 않은 것처럼 보인다.
+      const clicked=cells.get(cellKey(region.row,region.column)),merged=cellMerge(clicked)
+      const row=merged?.startRow??region.row,column=merged?.startColumn??region.column
+      const rule=validationForCell(validations,row,column)
+      const right=columnPositionOf(columnAxis.lastVisibleAtOrBefore(merged?.endColumn??column))+columnAxis.sizeOf(columnAxis.lastVisibleAtOrBefore(merged?.endColumn??column))
+      if(rule&&paintsDropdownArrow(rule)&&!clicked?.spill_source&&x>=right-20&&!onFillHandle(event)){
+        selectCell(row,column);focusGrid();event.preventDefault()
+        if(openList?.row!==row||openList.column!==column)setEditing(true)
+        return
       }
     }
     if(region.kind==='cell'&&!readOnly){
@@ -808,7 +873,7 @@ export function CanvasGrid({sheetId,workbookId,layout=DEFAULT_LAYOUT,version,onV
     setDraft(text);setEditing(true)
   },[activeCell,activeColumn,activeRow,readOnly,readOnlyNotice,selectCell,setDraft,setEditing])
   const editActiveCell=useCallback(()=>{if(readOnly){readOnlyNotice();return}if(activeCell?.spill_source){const source=parsedAddress(activeCell.spill_source);if(source){selectCell(source.row,source.column);setEditing(true);return}}setEditing(true)},[activeCell,selectCell,setEditing,readOnly,readOnlyNotice])
-  const keyDown=(event:React.KeyboardEvent)=>{if(editing)return;const primary=event.ctrlKey||event.metaKey
+  const keyDown=(event:React.KeyboardEvent)=>{if(editing){if(dropdown&&event.key==='Escape'){setEditing(false);event.preventDefault()}return}const primary=event.ctrlKey||event.metaKey
     if(primary&&event.shiftKey&&event.key.toLowerCase()==='v'){pasteAsValues.current=true;return}
     if(primary&&event.key.toLowerCase()==='a'){if(event.shiftKey)selectDataRegion();else selectAll();event.preventDefault()}
     else if(primary&&event.code==='Space'){selectRange(1,activeColumn,TOTAL_ROWS,activeColumn);event.preventDefault()}
@@ -838,16 +903,20 @@ export function CanvasGrid({sheetId,workbookId,layout=DEFAULT_LAYOUT,version,onV
     }
     else if(event.key==='Backspace'||event.key==='Delete'){if(readOnly){readOnlyNotice();event.preventDefault();return}const count=(selection.endRow-selection.startRow+1)*(selection.endColumn-selection.startColumn+1);if(count===1)void commit('');else void clearSelection();event.preventDefault()}
   }
-  const writeClipboard=(event:React.ClipboardEvent)=>{try{const payload=selectionPayload();internalClipboard.current=payload;event.preventDefault();event.clipboardData.setData('text/plain',clipboardText(payload));event.clipboardData.setData('text/html',clipboardHtml(payload));event.clipboardData.setData(KANPIC_CLIPBOARD_TYPE,JSON.stringify(payload));return true}catch(error){event.preventDefault();alert(error instanceof Error?error.message:'선택 범위를 복사하지 못했습니다.');return false}}
-  const copy=(event:React.ClipboardEvent)=>{if(editing)return;writeClipboard(event)}
+  const writeClipboard=(event:React.ClipboardEvent)=>{try{const payload=selectionPayload(selection,filteredRows);internalClipboard.current=payload;event.preventDefault();event.clipboardData.setData('text/plain',clipboardText(payload));event.clipboardData.setData('text/html',clipboardHtml(payload));event.clipboardData.setData(KANPIC_CLIPBOARD_TYPE,JSON.stringify(payload));return true}catch(error){event.preventDefault();alert(error instanceof Error?error.message:'선택 범위를 복사하지 못했습니다.');return false}}
+  // 넓은 선택을 아직 읽는 중이면 다 읽은 뒤에 비동기로 올린다.
+  const selectionPending=()=>!selectionLoaded&&selectionCopyable&&!(selectionLoad.current?.key===selectionKey&&selectionLoad.current.ready)
+  const copy=(event:React.ClipboardEvent)=>{if(editing)return;if(selectionPending()){event.preventDefault();void copySelection(false);return}writeClipboard(event)}
   const clearSelection=useCallback(async()=>{
-    const count=(selection.endRow-selection.startRow+1)*(selection.endColumn-selection.startColumn+1)
+    // 필터가 거른 행은 보이지 않는다. 보이지 않는 것을 지우면 필터를 푼 뒤에야
+    // 사라진 것을 알게 된다.
+    const rows=rowsOutside(selection.startRow,selection.endRow,filteredRows),count=rows.length*(selection.endColumn-selection.startColumn+1)
     if(count>MAX_PASTE_CELLS){alert(`잘라내기와 삭제는 최대 ${MAX_PASTE_CELLS.toLocaleString()}셀까지 가능합니다.`);return}
     const empty:PastedCell[]=[]
-    for(let row=selection.startRow;row<=selection.endRow;row+=1)for(let column=selection.startColumn;column<=selection.endColumn;column+=1)empty.push({row,column})
+    for(const row of rows)for(let column=selection.startColumn;column<=selection.endColumn;column+=1)empty.push({row,column})
     await queueCells(empty,'paste')
-  },[queueCells,selection.endColumn,selection.endRow,selection.startColumn,selection.startRow])
-  const cut=(event:React.ClipboardEvent)=>{if(editing)return;if(writeClipboard(event))void clearSelection()}
+  },[filteredRows,queueCells,selection.endColumn,selection.endRow,selection.startColumn,selection.startRow])
+  const cut=(event:React.ClipboardEvent)=>{if(editing)return;if(selectionPending()){event.preventDefault();void copySelection(true);return}if(writeClipboard(event))void clearSelection()}
   const runPaste=useCallback((text:string,internal:string,mode:PasteMode,html?:string)=>{
     // 다른 스프레드시트의 표는 HTML 쪽에 서식과 실제 값을 함께 담아 온다.
     // 워커에는 DOMParser 가 없으므로 여기서 읽어 넘긴다.
@@ -882,7 +951,8 @@ export function CanvasGrid({sheetId,workbookId,layout=DEFAULT_LAYOUT,version,onV
   // to preserve formulas and styles that plain text cannot carry.
   const copySelection=useCallback(async(cut:boolean)=>{
     try{
-      const payload=selectionPayload(),text=clipboardText(payload)
+      await loadSelection()
+      const payload=selectionPayload(selection,filteredRows),text=clipboardText(payload)
       internalClipboard.current=payload
       // 서식이 따라가려면 표도 함께 올려야 한다. ClipboardItem 을 쓸 수 없는
       // 브라우저에서는 글자만이라도 올린다.
@@ -896,7 +966,7 @@ export function CanvasGrid({sheetId,workbookId,layout=DEFAULT_LAYOUT,version,onV
       else if(!document.execCommand('copy'))throw new Error('클립보드를 사용할 수 없습니다.')
       if(cut)await clearSelection()
     }catch(error){alert(error instanceof Error?error.message:'선택 범위를 복사하지 못했습니다.')}
-  },[clearSelection,selectionPayload])
+  },[clearSelection,filteredRows,loadSelection,selection,selectionPayload])
   const pasteFromClipboard=useCallback(async(mode:PasteMode)=>{
     try{
       if(!navigator.clipboard?.readText)throw new Error('이 브라우저에서는 Ctrl/⌘+V로 붙여넣어 주세요.')
@@ -1168,6 +1238,11 @@ export function CanvasGrid({sheetId,workbookId,layout=DEFAULT_LAYOUT,version,onV
   // moving around a sheet full of links never navigates away by accident.
   const activeLink=editing?undefined:cellLink(activeCell)
   const textEditing=editing&&!dropdown
+  // 셀 위에 얹는 것들은 캔버스와 같은 화면 좌표를 쓴다. 셀이 머리글이나 고정
+  // 창 뒤로, 또는 화면 밖으로 밀려나면 엉뚱한 셀 위에 떠 있지 않게 거둔다.
+  const bodyTop=inputVisibleStart<=frozenRows?headerHeight:headerHeight+rowAxis.offsetOf(frozenRows+1),bodyLeft=inputVisibleColumn<=frozenColumns?headerWidth:headerWidth+columnAxis.offsetOf(frozenColumns+1)
+  const inputInView=inputTop+inputHeight>bodyTop+4&&inputTop<size.height&&inputLeft+inputWidth>bodyLeft+4&&inputLeft<size.width
+  const raised=editing||Boolean(activeLink)||Boolean(noteHover)
   const hint=textEditing?formulaHint(functionCatalog,draft,caret):undefined
   // Repeating an entry already in the column is the most common thing anybody
   // types, so those values are offered whenever a formula hint is not showing.
@@ -1204,12 +1279,12 @@ export function CanvasGrid({sheetId,workbookId,layout=DEFAULT_LAYOUT,version,onV
   }
   const selectionAddress=selection.startRow===selection.endRow&&selection.startColumn===selection.endColumn?address(activeRow,activeColumn):`${address(selection.startRow,selection.startColumn)}:${address(selection.endRow,selection.endColumn)}`
   return <div className="grid-viewport" id="kanpic-grid" ref={viewport} tabIndex={0} onFocus={event=>{if(event.target===event.currentTarget)focusGrid()}} onScroll={(event)=>setScroll({left:event.currentTarget.scrollLeft,top:event.currentTarget.scrollTop})} onKeyDown={keyDown} onCopy={copy} onCut={cut} onPaste={paste} aria-label="스프레드시트 그리드">
-    <div className="grid-spacer" style={{width:headerWidth+columnAxis.extent,height:headerHeight+rowAxis.extent}}><canvas ref={canvas} className="grid-canvas" data-conditional-cells={conditionalCells.size} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerCancel} onDoubleClick={doubleClick} onContextMenu={openContextMenu}/></div>
-    {menu&&<ContextMenu x={menu.x} y={menu.y} items={menu.items} label={menu.label} onClose={()=>{setMenu(undefined);focusGrid()}}/>}
-    {dropdown&&!editing&&<button className="cell-dropdown-trigger" aria-label={`${selectionAddress} 드롭다운 열기`} title={dropdown.help_text||'드롭다운 선택'} style={{left:inputLeft+inputWidth-23,top:inputTop,width:22,height:inputHeight}} onClick={()=>setEditing(true)}>▾</button>}
-    {editing&&dropdown&&<div className="cell-dropdown" role="listbox" aria-label={`${selectionAddress} 드롭다운`} style={{left:inputLeft,top:inputTop+inputHeight,minWidth:Math.max(inputWidth,180)}}>{ruleOptions(dropdown)?.map((option,index)=><button role="option" aria-selected={optionForValue(dropdown,activeCell?.value)===option} aria-label={`드롭다운 값 ${optionLabel(option)}`} key={index} onClick={()=>{setEditing(false);focusGrid();void saveCell(option.value,'',activeRow,activeColumn)}}><i style={{background:option.color||'#e5e7eb'}}/><span>{optionLabel(option)}</span></button>)}<button className="cell-dropdown-cancel" onClick={()=>{setEditing(false);focusGrid()}}>취소</button></div>}
+    <div className="grid-spacer" style={{width:headerWidth+columnAxis.extent,height:headerHeight+rowAxis.extent}}>
+    <div className={`grid-overlay${raised?' raised':''}`} style={{width:size.width}}>
+    {dropdown&&!editing&&inputInView&&<button className="cell-dropdown-trigger" aria-label={`${selectionAddress} 드롭다운 열기`} title={dropdown.help_text||'드롭다운 선택'} style={{left:Math.min(inputLeft+inputWidth,size.width)-23,top:Math.max(inputTop,bodyTop),width:22,height:inputTop+inputHeight-Math.max(inputTop,bodyTop)}} onClick={()=>setEditing(true)}>▾</button>}
+    {editing&&dropdown&&inputInView&&<div className="cell-dropdown" role="listbox" aria-label={`${selectionAddress} 드롭다운`} style={{...dropdownPlacement({left:inputLeft,top:inputTop,width:inputWidth,height:inputHeight},size,bodyTop,(ruleOptions(dropdown)?.length??0)+1)}}>{ruleOptions(dropdown)?.map((option,index)=><button role="option" aria-selected={optionForValue(dropdown,activeCell?.value)===option} aria-label={`드롭다운 값 ${optionLabel(option)}`} key={index} onClick={()=>{setEditing(false);focusGrid();void saveCell(option.value,'',activeRow,activeColumn)}}><i style={{background:option.color||'#e5e7eb'}}/><span>{optionLabel(option)}</span></button>)}<button className="cell-dropdown-cancel" onClick={()=>{setEditing(false);focusGrid()}}>취소</button></div>}
     <textarea ref={editorInput} className={`cell-editor${textEditing?'':' idle'}`} aria-label={`${selectionAddress} 셀 입력`} rows={1} spellCheck={false}
-      style={textEditing?{left:inputLeft,top:inputTop,width:inputWidth,height:inputHeight}:{left:inputLeft,top:inputTop}}
+      style={textEditing?{left:inputLeft,top:inputTop,width:inputWidth,height:inputHeight,...(inputInView?{}:{opacity:0,pointerEvents:'none' as const})}:{left:inputLeft,top:inputTop}}
       value={textEditing?draft:''}
       onCompositionStart={()=>{composing.current=true}}
       onCompositionEnd={()=>{composing.current=false}}
@@ -1274,7 +1349,7 @@ export function CanvasGrid({sheetId,workbookId,layout=DEFAULT_LAYOUT,version,onV
         onMouseDown={event=>{event.preventDefault();chooseValue(value)}}>{value}</button>)}
       <small>Tab으로 채우기</small>
     </div>}
-    {activeLink&&<div className="cell-link" style={{left:inputLeft,top:inputTop+inputHeight+2}}>
+    {activeLink&&inputInView&&<div className="cell-link" style={{left:inputLeft,top:inputTop+inputHeight+2}}>
       <a href={activeLink.href} target={activeLink.internal?undefined:'_blank'} rel="noreferrer noopener" title={activeLink.href}
         onClick={event=>{
           if(!activeLink.internal)return
@@ -1289,6 +1364,9 @@ export function CanvasGrid({sheetId,workbookId,layout=DEFAULT_LAYOUT,version,onV
       {noteHover.failure&&<><strong>{noteHover.failure.code} {noteHover.failure.summary}</strong><span>{noteHover.failure.next}</span></>}
       {noteHover.text&&<span>{noteHover.text}</span>}
     </div>}
+    </div>
+    <canvas ref={canvas} className="grid-canvas" data-conditional-cells={conditionalCells.size} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerCancel} onDoubleClick={doubleClick} onContextMenu={openContextMenu}/></div>
+    {menu&&<ContextMenu x={menu.x} y={menu.y} items={menu.items} label={menu.label} onClose={()=>{setMenu(undefined);focusGrid()}}/>}
     <div className="sr-only" aria-live="polite">선택 범위 {selectionAddress}, 활성 셀 값 {activeSparkline?describeSparkline(activeSparkline):activeText||'비어 있음'}{activeCell?.note?`, 메모 ${activeCell.note}`:''}{activeCell?.spill_source?`, ${activeCell.spill_source} 배열 수식 결과`:''}{fillPreview?`, 자동 채우기 미리보기 ${address(fillPreview.startRow,fillPreview.startColumn)}:${address(fillPreview.endRow,fillPreview.endColumn)}`:''}</div>
   </div>
 }

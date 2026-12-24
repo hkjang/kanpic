@@ -23,7 +23,7 @@ function storedChoice():SummaryKey[]{
  * grid only holds the rows on screen, so summing what is in memory would put a
  * confidently wrong total under a large selection.
  */
-export function SelectionSummary({sheetId,version}:{sheetId?:string;version:number}){
+export function SelectionSummary({sheetId,version,filteredRows}:{sheetId?:string;version:number;filteredRows?:number[]}){
   const [chosen,setChosen]=useState<SummaryKey[]>(storedChoice)
   const [menu,setMenu]=useState<{x:number;y:number}>()
   const [cells,setCells]=useState<Cell[]>()
@@ -50,7 +50,7 @@ export function SelectionSummary({sheetId,version}:{sheetId?:string;version:numb
     return()=>{window.clearTimeout(timer);controller.abort()}
   },[sheetId,range,cellCount,tooLarge,version])
   const loaded=new Map((tooLarge?[]:cells??[]).map(cell=>[`${cell.row}:${cell.column}`,cell]))
-  const stats=summarizeSelection(loaded,bounds.startRow,bounds.startColumn,bounds.endRow,bounds.endColumn)
+  const stats=summarizeSelection(loaded,bounds.startRow,bounds.startColumn,bounds.endRow,bounds.endColumn,filteredRows?.length?new Set(filteredRows):undefined)
   const toggle=(key:SummaryKey)=>{
     const next=chosen.includes(key)?chosen.filter(item=>item!==key):[...chosen,key]
     if(next.length===0)return

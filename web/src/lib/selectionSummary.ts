@@ -30,7 +30,7 @@ const numeric=spreadsheetNumber
  * and empty cells are counted but never averaged, and a formula's calculated
  * value is what counts, not its text.
  */
-export function summarizeSelection(cells:Map<string,Cell>,startRow:number,startColumn:number,endRow:number,endColumn:number):SelectionStats{
+export function summarizeSelection(cells:Map<string,Cell>,startRow:number,startColumn:number,endRow:number,endColumn:number,skipRows?:Set<number>):SelectionStats{
   let numbers=0,filled=0,sum=0,min=Number.POSITIVE_INFINITY,max=Number.NEGATIVE_INFINITY
   // The cells that exist are walked, not the rectangle. Select-all is two
   // hundred thousand rows by sixteen thousand columns — three billion
@@ -38,6 +38,9 @@ export function summarizeSelection(cells:Map<string,Cell>,startRow:number,startC
   // held a few hundred cells.
   for(const cell of cells.values()){
     if(cell.row<startRow||cell.row>endRow||cell.column<startColumn||cell.column>endColumn)continue
+    // 필터가 거른 행은 보이지 않는다. 보이지 않는 값을 더하면 화면의 숫자와
+    // 맞지 않는 합계가 된다.
+    if(skipRows?.has(cell.row))continue
     const value=cell.value
     if(value===null||value===undefined||value==='')continue
     filled+=1

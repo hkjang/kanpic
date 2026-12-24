@@ -10,6 +10,8 @@ export function validationForCell(rules:DataValidation[],row:number,column:numbe
 }
 
 export function ruleOptions(rule:DataValidation){return rule.rule_type==='list_range'?rule.source_options:rule.options}
+/** 고르기 전에도 셀에 ▼ 를 그려 두는 규칙인지. 그리는 쪽과 누르는 쪽이 함께 본다. */
+export function paintsDropdownArrow(rule:DataValidation){return(rule.rule_type==='list'||rule.rule_type==='list_range')&&rule.show_dropdown&&rule.display_style!=='plain'}
 export function optionForValue(rule:DataValidation,value:unknown){return ruleOptions(rule)?.find(option=>sameValue(option.value,value))}
 export function optionLabel(option:ValidationOption){return option.label?.trim()||String(option.value)}
 export function validationDraftValue(value:unknown){return value==null?'':String(value)}

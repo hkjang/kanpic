@@ -86,6 +86,11 @@ type ExportRequest struct {
 	WorkbookID string `json:"workbook_id"`
 	SheetID    string `json:"sheet_id,omitempty"`
 	Format     string `json:"format"`
+	// SheetIDs 는 담을 시트다. 비우면 워크북 전체를 담는다.
+	SheetIDs []string `json:"sheet_ids,omitempty"`
+	// FilteredOnly 는 ActorID 가 켜 둔 필터에 걸러진 행을 뺀다.
+	FilteredOnly bool   `json:"filtered_only,omitempty"`
+	ActorID      string `json:"-"`
 }
 
 type ExportedFile struct {
@@ -576,22 +581,41 @@ func (s *Service) Export(ctx context.Context, request ExportRequest) (ExportedFi
 	format := strings.ToLower(request.Format)
 	switch format {
 	case "csv", "tsv":
-		return s.exportDelimited(ctx, wb, request.SheetID, format)
-	case "json":
-		return s.exportJSON(ctx, wb)
-	case "xlsx":
-		return s.exportXLSX(ctx, wb)
+		sheetID := request.SheetID
+		if len(request.SheetIDs) > 1 {
+			return ExportedFile{}, errOneSheetFormat
+		}
+		if len(request.SheetIDs) == 1 {
+			sheetID = request.SheetIDs[0]
+		}
+		sheet, err := selectSheet(wb, sheetID)
+		if err != nil {
+			return ExportedFile{}, err
+		}
+		// 이 형식은 수식을 담지 않으므로 다른 시트가 빠진 것은 따질 일이 없다.
+		single := wb
+		single.Sheets = []workbook.Sheet{sheet}
+		scope, err := s.exportScope(ctx, single, nil, request.FilteredOnly, request.ActorID)
+		if err != nil {
+			return ExportedFile{}, err
+		}
+		return s.exportDelimited(ctx, wb, sheet, scope, format)
+	case "json", "xlsx":
+		scope, err := s.exportScope(ctx, wb, request.SheetIDs, request.FilteredOnly, request.ActorID)
+		if err != nil {
+			return ExportedFile{}, err
+		}
+		if format == "json" {
+			return s.exportJSON(ctx, wb, scope)
+		}
+		return s.exportXLSX(ctx, wb, scope)
 	default:
 		return ExportedFile{}, fmt.Errorf("unsupported export format %q", request.Format)
 	}
 }
 
-func (s *Service) exportDelimited(ctx context.Context, wb workbook.Workbook, sheetID, format string) (ExportedFile, error) {
-	sheet, err := selectSheet(wb, sheetID)
-	if err != nil {
-		return ExportedFile{}, err
-	}
-	cells, err := s.repository.ReadAllCells(ctx, sheet.ID)
+func (s *Service) exportDelimited(ctx context.Context, wb workbook.Workbook, sheet workbook.Sheet, scope *exportScope, format string) (ExportedFile, error) {
+	cells, err := scope.readCells(ctx, s.repository, sheet.ID)
 	if err != nil {
 		return ExportedFile{}, err
 	}
@@ -632,7 +656,7 @@ func (s *Service) exportDelimited(ctx context.Context, wb workbook.Workbook, she
 	return ExportedFile{Name: safeFileName(wb.Title) + "-" + safeFileName(sheet.Name) + "." + extension, ContentType: contentType, Data: buffer.Bytes()}, nil
 }
 
-func (s *Service) exportJSON(ctx context.Context, wb workbook.Workbook) (ExportedFile, error) {
+func (s *Service) exportJSON(ctx context.Context, wb workbook.Workbook, scope *exportScope) (ExportedFile, error) {
 	type jsonSheet struct {
 		Name  string          `json:"name"`
 		Cells []workbook.Cell `json:"cells"`
@@ -641,9 +665,9 @@ func (s *Service) exportJSON(ctx context.Context, wb workbook.Workbook) (Exporte
 		WorkbookID string      `json:"workbook_id"`
 		Title      string      `json:"title"`
 		Sheets     []jsonSheet `json:"sheets"`
-	}{WorkbookID: wb.ID, Title: wb.Title, Sheets: make([]jsonSheet, 0, len(wb.Sheets))}
-	for _, sheet := range wb.Sheets {
-		cells, err := s.repository.ReadAllCells(ctx, sheet.ID)
+	}{WorkbookID: wb.ID, Title: wb.Title, Sheets: make([]jsonSheet, 0, len(scope.sheets))}
+	for _, sheet := range scope.sheets {
+		cells, err := scope.readCells(ctx, s.repository, sheet.ID)
 		if err != nil {
 			return ExportedFile{}, err
 		}
@@ -656,12 +680,12 @@ func (s *Service) exportJSON(ctx context.Context, wb workbook.Workbook) (Exporte
 	return ExportedFile{Name: safeFileName(wb.Title) + ".json", ContentType: "application/json", Data: data}, nil
 }
 
-func (s *Service) exportXLSX(ctx context.Context, wb workbook.Workbook) (ExportedFile, error) {
+func (s *Service) exportXLSX(ctx context.Context, wb workbook.Workbook, scope *exportScope) (ExportedFile, error) {
 	file := excelize.NewFile()
 	defer file.Close()
 	defaultSheet := file.GetSheetName(0)
 	styleCache := make(map[string]int)
-	for index, sheet := range wb.Sheets {
+	for index, sheet := range scope.sheets {
 		name := sanitizeSheetName(sheet.Name, index)
 		if index == 0 {
 			if err := file.SetSheetName(defaultSheet, name); err != nil {
@@ -704,6 +728,10 @@ func (s *Service) exportXLSX(ctx context.Context, wb workbook.Workbook) (Exporte
 		byRange := make(map[string][]excelize.ConditionalFormatOptions)
 		rangeOrder := make([]string, 0, len(conditionals))
 		for _, rule := range conditionals {
+			rule, placed := scope.conditional(sheet, rule)
+			if !placed {
+				continue
+			}
 			options := exportConditionalFormat(rule, styleFor)
 			if options == nil {
 				continue
@@ -723,13 +751,17 @@ func (s *Service) exportXLSX(ctx context.Context, wb workbook.Workbook) (Exporte
 			return ExportedFile{}, err
 		}
 		for _, rule := range rules {
+			rule, placed := scope.validation(sheet, rule)
+			if !placed {
+				continue
+			}
 			if dv := exportValidation(rule); dv != nil {
 				if err := file.AddDataValidation(name, dv); err != nil {
 					return ExportedFile{}, err
 				}
 			}
 		}
-		cells, err := s.repository.ReadAllCells(ctx, sheet.ID)
+		cells, err := scope.readCells(ctx, s.repository, sheet.ID)
 		if err != nil {
 			return ExportedFile{}, err
 		}
@@ -800,8 +832,8 @@ func (s *Service) exportXLSX(ctx context.Context, wb workbook.Workbook) (Exporte
 	// Charts are added after every sheet exists, because a chart names the
 	// sheet its data lives on and Excel refuses a reference to a sheet that is
 	// not there yet.
-	sheetNames := make(map[string]string, len(wb.Sheets))
-	for index, sheet := range wb.Sheets {
+	sheetNames := make(map[string]string, len(scope.sheets))
+	for index, sheet := range scope.sheets {
 		sheetNames[sheet.ID] = sanitizeSheetName(sheet.Name, index)
 	}
 	// 이름을 가진 표도 함께 내보낸다. =SUM(매출표[금액]) 이 든 파일을 표
@@ -829,6 +861,9 @@ func (s *Service) exportXLSX(ctx context.Context, wb workbook.Workbook) (Exporte
 		if exportRange == "" {
 			continue
 		}
+		if exportRange, known = scope.hidden[item.SheetID].area(exportRange); !known {
+			continue
+		}
 		// 엑셀의 표는 머리글이 있든 없든 이름으로 가리킬 수 있다. 하나가
 		// 받아들여지지 않는다고 내보내기 전체를 막지는 않는다.
 		_ = file.AddTable(sheetName, &excelize.Table{
@@ -847,7 +882,11 @@ func (s *Service) exportXLSX(ctx context.Context, wb workbook.Workbook) (Exporte
 		if !known {
 			continue
 		}
-		refersTo, ok := definedNameTarget(sheetName, item.Range)
+		area, ok := scope.hidden[item.SheetID].area(item.Range)
+		if !ok {
+			continue
+		}
+		refersTo, ok := definedNameTarget(sheetName, area)
 		if !ok {
 			continue
 		}
@@ -863,6 +902,9 @@ func (s *Service) exportXLSX(ctx context.Context, wb workbook.Workbook) (Exporte
 		return ExportedFile{}, err
 	}
 	for _, item := range namedFunctions {
+		if scope.refersToBroken(item.Body) {
+			continue
+		}
 		refersTo, ok := lambdaDefinedName(item)
 		if !ok {
 			continue
@@ -878,7 +920,18 @@ func (s *Service) exportXLSX(ctx context.Context, wb workbook.Workbook) (Exporte
 	for _, item := range charts {
 		target, known := sheetNames[item.SheetID]
 		source, sourceKnown := sheetNames[item.SourceSheetID]
+		if known && scope.excluded[item.SourceSheetID] {
+			// 그릴 자료가 고르지 않은 시트에 있다.
+			skippedCharts++
+			continue
+		}
 		if !known || !sourceKnown || item.SourceRange == "#REF!" {
+			continue
+		}
+		if area, ok := scope.hidden[item.SourceSheetID].area(item.SourceRange); ok {
+			item.SourceRange = area
+		} else {
+			skippedCharts++
 			continue
 		}
 		primary, combo := exportChart(item, source)
@@ -902,6 +955,9 @@ func (s *Service) exportXLSX(ctx context.Context, wb workbook.Workbook) (Exporte
 	skippedImages := 0
 	if images, listErr := s.repository.ListImages(ctx, wb.ID, ""); listErr == nil {
 		for _, item := range images {
+			if scope.excluded[item.SheetID] {
+				continue
+			}
 			target, known := sheetNames[item.SheetID]
 			extension := pictureExtension(item.ContentType)
 			if !known || extension == "" {
@@ -929,7 +985,11 @@ func (s *Service) exportXLSX(ctx context.Context, wb workbook.Workbook) (Exporte
 	if err := file.Write(&buffer); err != nil {
 		return ExportedFile{}, err
 	}
-	return ExportedFile{Name: safeFileName(wb.Title) + ".xlsx", ContentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Data: buffer.Bytes(), SkippedCharts: skippedCharts, SkippedImages: skippedImages}, nil
+	name := safeFileName(wb.Title)
+	if len(scope.sheets) == 1 && len(scope.excluded) > 0 {
+		name += "-" + safeFileName(scope.sheets[0].Name)
+	}
+	return ExportedFile{Name: name + ".xlsx", ContentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Data: buffer.Bytes(), SkippedCharts: skippedCharts, SkippedImages: skippedImages}, nil
 }
 
 // applyImportedComments carries Excel cell comments over as kanpic notes. A
